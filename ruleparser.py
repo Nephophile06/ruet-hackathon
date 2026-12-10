@@ -339,18 +339,22 @@ _FEATURE_FAMILY = {
     "senders": ("f.cp_senders_30m", "f.payers_60m", "f.senders_15m",
                 "f.senders_to_cp_60m"),
     "agents": ("f.agents_90m",),
-    "devices": ("f.devices_60m",),
+    "devices": ("f.devices_60m", "f.dev_big_60m", "f.dev_fail_30m"),
+    "device_keyed": ("f.dev_big_60m", "f.dev_fail_30m"),
     "people": ("f.dev_people_60m",),
     "memo": ("f.last_memo", "f.last_out_memo"),
     "reset_method": ("f.last_reset_method",),
+    "reset": ("f.mins_since_reset",),
     "new_device": ("f.new_device",),
     "sim_swap": ("f.mins_since_sim_swap",),
     "device_change": ("f.mins_since_device_change",),
     "login": ("f.mins_since_login", "f.mins_since_fail"),
+    "customer_keyed": ("f.cust_amt_60m",),
     "outgoing": ("f.out_count_10m", "f.out_count_15m", "f.out_count_20m",
                  "f.out_count_25m", "f.out_count_30m", "f.out_cnt_60m",
                  "f.out_sum_15m", "f.out_sum_30m", "f.out_sum_60m",
                  "f.out_sum_90m", "f.out_sum_30m_inc",
+                 "f.out_new_sum_90m",
                  "f.mins_since_out"),
     "transfer": ("f.tr_max_60m",),
     "max_transfer": ("f.tr_max_60m",),
@@ -593,6 +597,27 @@ def _match_event(phrase):
     return best
 
 
+def _says_filter(p):
+    """True when the desk named a filter on the events being counted.
+
+    The keyword table defines some features by a filter on the event
+    ("whose event.amount is at most 100"), and the desk says that filter in
+    words: "small card payments", "whose amount is at most 100", "of at most
+    100 Taka".
+    """
+    return bool(re.search(
+        r"\bsmall\b"
+        r"|\bnew\s+payees?\b"
+        r"|\bnever\s+paid\b"
+        r"|\bpayees?\s+(?:they|the\s+customer)\s+(?:has|have)\s+never\s+paid\b"
+        r"|\bwhose\s+(?:event\.)?amount\b"
+        r"|\bamount\s+is\s+(?:at\s+most|no\s+more\s+than|at\s+least|"
+        r"100\s+or\s+less|100\s+or\s+more)\b"
+        r"|\bof\s+(?:at\s+most|no\s+more\s+than|at\s+least)\s+\d"
+        r"|\bthat\s+is\s+(?:at\s+most|no\s+more\s+than|at\s+least)\s+\d",
+        p))
+
+
 def _match_feature(phrase):
     """Return (keyword, window) for a feature phrase, or (None, None).
 
@@ -638,6 +663,19 @@ def _match_feature(phrase):
             else:
                 cands = non
 
+    # Two features can differ only by their filter: "the number of card
+    # payments ... in the 10 minutes" is f.card_count_10m, but "the number of
+    # card payments whose amount is at most 100 ... in the 10 minutes" is
+    # f.small_card_10m (Rule Language §1.6, keyword table).
+    if len(cands) > 1:
+        filtered = [k for k in cands if FEATURES[k]["filt"] is not None]
+        plain = [k for k in cands if FEATURES[k]["filt"] is None]
+        if len(filtered) == 1 and plain:
+            if _says_filter(p):
+                cands = filtered
+            else:
+                cands = plain
+
     if len(cands) == 1:
         return cands[0], window
 
@@ -654,6 +692,11 @@ def _match_feature(phrase):
 # cash-outs, card payments or bill payments)" is an outgoing-payment feature
 # and not a card-payment one.
 _FAMILY_TRIGGERS = [
+    # Features keyed by the device: the desk names the device they share.
+    # This wording is more specific than "outgoing payments" or "failed
+    # logins", so it is tested first.
+    ("device_keyed", re.compile(r"\bof the same device\b|\bfrom the same device\b|"
+                                r"\bon the same device\b|\bthat device\b")),
     ("outgoing", re.compile(r"\boutgoing payments?\b")),
     ("failed", re.compile(r"\bfailed to log in\b|\bfailed logins?\b|"
                           r"\bunsuccessful logins?\b|\blogin attempts that failed\b")),
@@ -672,10 +715,19 @@ _FAMILY_TRIGGERS = [
                         r"\blast .{0,30}\bmemo\b|\bmemo of the\b")),
     ("reset_method", re.compile(r"\bmethod of the latest\b|\blatest earlier .{0,40}\bmethod\b|"
                                 r"\breset method\b|\bmethod the password was reset\b")),
+    # Minutes since a password reset. Tested before "login", because a reset
+    # is spoken about in the same breath as a login.
+    ("reset", re.compile(r"\bsince the (?:last|latest)\s+password\s+reset\b|"
+                         r"\bsince the password was reset\b|"
+                         r"\bsince the customer's password reset\b|"
+                         r"\bminutes since the .*password reset\b")),
     ("new_device", re.compile(r"\bnew device\b")),
     ("sim_swap", re.compile(r"\bsim\b")),
     ("device_change", re.compile(r"\bdevice change\b")),
     ("login", re.compile(r"\bsuccessful login\b|\blogged in\b|\blogin\b")),
+    # Amounts the same customer moved. "of the same customer" is the wording.
+    ("customer_keyed", re.compile(r"\bof the same customer\b|\bfrom the same customer\b|"
+                                  r"\bon the same customer\b")),
     # The transfer-amount feature. A bare "transfer" is not enough: "the
     # transfer rail" names an event field, so the wording has to be about the
     # amount of a transfer ("the largest transfer", "a transfer of 5000").
